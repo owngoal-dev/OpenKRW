@@ -246,6 +246,14 @@ static int cmd_kexts(openkrw_client_t *c, int argc, char **argv) {
         }
     }
 
+    /* __PRELINK_INFO of iOS 15 is not mapped any more once it runs: say so instead of listing nothing. */
+    if (count == 0) {
+        free(entries);
+        free(cmds);
+        print_error("this kernelcache is no MH_FILESET and its list of kexts is gone", ENOTSUP);
+        return 1;
+    }
+
     if (g_json) {
         printf("{\"ok\":true,\"kc_base\":\"0x%016" PRIx64 "\",\"slide\":\"0x%" PRIx64 "\",\"kexts\":[",
                hdr_va, info.kernel_slide);

@@ -23,7 +23,7 @@ OpenKRW consists of four decoupled layers:
    - Drop-in Siguza `libkrw` compatible plugin exporting `krw_initializer`, `kcall_initializer`, and extended OpenKRW helpers.
 
 4. **AI-Native CLI (`userland/cli` -> `openkrw`)**
-   - Structured `--json` output on every subcommand, live in-memory `MH_FILESET` / `__PRELINK_INFO` kext enumeration, and a streaming JSONL `batch` executor for agent workflows.
+   - Structured `--json` output on every subcommand, live in-memory `MH_FILESET` kext enumeration (iOS 16 and later), and a streaming JSONL `batch` executor for agent workflows.
 
 ## 14-Selector UserClient ABI
 
