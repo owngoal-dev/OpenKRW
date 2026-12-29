@@ -5,6 +5,7 @@
     .p2align 2
     .globl _openkrw_arch_at_s1e1r
 _openkrw_arch_at_s1e1r:
+    bti     c
     mrs     x9, daif
     msr     daifset, #2
     at      s1e1r, x0
@@ -17,6 +18,7 @@ _openkrw_arch_at_s1e1r:
     .p2align 2
     .globl _openkrw_arch_at_s1e1w
 _openkrw_arch_at_s1e1w:
+    bti     c
     mrs     x9, daif
     msr     daifset, #2
     at      s1e1w, x0
@@ -29,6 +31,7 @@ _openkrw_arch_at_s1e1w:
     .p2align 2
     .globl _openkrw_arch_mmio_read8
 _openkrw_arch_mmio_read8:
+    bti     c
     ldrb    w0, [x0]
     dsb     sy
     ret
@@ -36,6 +39,7 @@ _openkrw_arch_mmio_read8:
     .p2align 2
     .globl _openkrw_arch_mmio_read16
 _openkrw_arch_mmio_read16:
+    bti     c
     ldrh    w0, [x0]
     dsb     sy
     ret
@@ -43,6 +47,7 @@ _openkrw_arch_mmio_read16:
     .p2align 2
     .globl _openkrw_arch_mmio_read32
 _openkrw_arch_mmio_read32:
+    bti     c
     ldr     w0, [x0]
     dsb     sy
     ret
@@ -50,6 +55,7 @@ _openkrw_arch_mmio_read32:
     .p2align 2
     .globl _openkrw_arch_mmio_read64
 _openkrw_arch_mmio_read64:
+    bti     c
     ldr     x0, [x0]
     dsb     sy
     ret
@@ -58,6 +64,7 @@ _openkrw_arch_mmio_read64:
     .p2align 2
     .globl _openkrw_arch_mmio_write8
 _openkrw_arch_mmio_write8:
+    bti     c
     dsb     sy
     strb    w1, [x0]
     dsb     sy
@@ -66,6 +73,7 @@ _openkrw_arch_mmio_write8:
     .p2align 2
     .globl _openkrw_arch_mmio_write16
 _openkrw_arch_mmio_write16:
+    bti     c
     dsb     sy
     strh    w1, [x0]
     dsb     sy
@@ -74,6 +82,7 @@ _openkrw_arch_mmio_write16:
     .p2align 2
     .globl _openkrw_arch_mmio_write32
 _openkrw_arch_mmio_write32:
+    bti     c
     dsb     sy
     str     w1, [x0]
     dsb     sy
@@ -82,6 +91,7 @@ _openkrw_arch_mmio_write32:
     .p2align 2
     .globl _openkrw_arch_mmio_write64
 _openkrw_arch_mmio_write64:
+    bti     c
     dsb     sy
     str     x1, [x0]
     dsb     sy
@@ -91,6 +101,7 @@ _openkrw_arch_mmio_write64:
     .p2align 2
     .globl _openkrw_arch_cache_flush_exec
 _openkrw_arch_cache_flush_exec:
+    bti     c
     cbz     x1, Lcache_done
     add     x2, x0, x1
     mrs     x3, ctr_el0
@@ -128,36 +139,42 @@ Lcache_done:
     .p2align 2
     .globl _openkrw_arch_xpaci
 _openkrw_arch_xpaci:
+    bti     c
     xpaci   x0
     ret
 
     .p2align 2
     .globl _openkrw_arch_xpacd
 _openkrw_arch_xpacd:
+    bti     c
     xpacd   x0
     ret
 
     .p2align 2
     .globl _openkrw_arch_pacia
 _openkrw_arch_pacia:
+    bti     c
     pacia   x0, x1
     ret
 
     .p2align 2
     .globl _openkrw_arch_pacib
 _openkrw_arch_pacib:
+    bti     c
     pacib   x0, x1
     ret
 
     .p2align 2
     .globl _openkrw_arch_pacda
 _openkrw_arch_pacda:
+    bti     c
     pacda   x0, x1
     ret
 
     .p2align 2
     .globl _openkrw_arch_pacdb
 _openkrw_arch_pacdb:
+    bti     c
     pacdb   x0, x1
     ret
 
@@ -165,52 +182,100 @@ _openkrw_arch_pacdb:
     .p2align 2
     .globl _openkrw_arch_read_ttbr0_el1
 _openkrw_arch_read_ttbr0_el1:
+    bti     c
     mrs     x0, ttbr0_el1
     ret
 
-/* int openkrw_arch_read_sysreg(uint32_t reg_id, uint64_t *out_val) */
+/*
+ * int openkrw_arch_read_sysreg(uint32_t reg_id, uint64_t *out_val)
+ * Uses direct conditional branches (no indirect BR) so it is safe under
+ * ARMv8.5-A BTI without requiring jump-table landing pads.
+ */
     .p2align 2
     .globl _openkrw_arch_read_sysreg
 _openkrw_arch_read_sysreg:
+    bti     c
     cbz     x1, Lsysreg_err
-    cmp     w0, #16
-    b.hs    Lsysreg_err
-    adr     x9, Lsysreg_table
-    add     x9, x9, w0, uxtw #3
-    br      x9
+    cmp     w0, #0
+    b.eq    Lsysreg_0
+    cmp     w0, #1
+    b.eq    Lsysreg_1
+    cmp     w0, #2
+    b.eq    Lsysreg_2
+    cmp     w0, #3
+    b.eq    Lsysreg_3
+    cmp     w0, #4
+    b.eq    Lsysreg_4
+    cmp     w0, #5
+    b.eq    Lsysreg_5
+    cmp     w0, #6
+    b.eq    Lsysreg_6
+    cmp     w0, #7
+    b.eq    Lsysreg_7
+    cmp     w0, #8
+    b.eq    Lsysreg_8
+    cmp     w0, #9
+    b.eq    Lsysreg_9
+    cmp     w0, #10
+    b.eq    Lsysreg_10
+    cmp     w0, #11
+    b.eq    Lsysreg_11
+    cmp     w0, #12
+    b.eq    Lsysreg_12
+    cmp     w0, #13
+    b.eq    Lsysreg_13
+    cmp     w0, #14
+    b.eq    Lsysreg_14
+    cmp     w0, #15
+    b.eq    Lsysreg_15
+    b       Lsysreg_err
 
-    .p2align 3
-Lsysreg_table:
+Lsysreg_0:
     mrs     x2, midr_el1
     b       Lsysreg_ok
+Lsysreg_1:
     mrs     x2, mpidr_el1
     b       Lsysreg_ok
+Lsysreg_2:
     mrs     x2, id_aa64pfr0_el1
     b       Lsysreg_ok
+Lsysreg_3:
     mrs     x2, id_aa64mmfr0_el1
     b       Lsysreg_ok
+Lsysreg_4:
     mrs     x2, id_aa64mmfr1_el1
     b       Lsysreg_ok
+Lsysreg_5:
     mrs     x2, s3_0_c0_c7_2         /* id_aa64mmfr2_el1 */
     b       Lsysreg_ok
+Lsysreg_6:
     mrs     x2, id_aa64isar0_el1
     b       Lsysreg_ok
+Lsysreg_7:
     mrs     x2, id_aa64isar1_el1
     b       Lsysreg_ok
+Lsysreg_8:
     mrs     x2, s3_0_c0_c6_2         /* id_aa64isar2_el1 */
     b       Lsysreg_ok
+Lsysreg_9:
     mrs     x2, sctlr_el1
     b       Lsysreg_ok
+Lsysreg_10:
     mrs     x2, tcr_el1
     b       Lsysreg_ok
+Lsysreg_11:
     mrs     x2, ttbr1_el1
     b       Lsysreg_ok
+Lsysreg_12:
     mrs     x2, mair_el1
     b       Lsysreg_ok
+Lsysreg_13:
     mrs     x2, vbar_el1
     b       Lsysreg_ok
+Lsysreg_14:
     mrs     x2, CurrentEL
     b       Lsysreg_ok
+Lsysreg_15:
     mrs     x2, tpidr_el1
     b       Lsysreg_ok
 
@@ -233,6 +298,7 @@ Lsysreg_err:
     .p2align 2
     .globl _openkrw_arch_kcall
 _openkrw_arch_kcall:
+    bti     c
     pacibsp
     stp     x29, x30, [sp, #-16]!
     mov     x29, sp
@@ -270,5 +336,6 @@ Lkcall_done:
     .p2align 2
     .globl _openkrw_arch_yield
 _openkrw_arch_yield:
+    bti     c
     yield
     ret

@@ -32,6 +32,7 @@ KEXT_COMMON_FLAGS := \
 	-fno-builtin \
 	-fno-common \
 	-fno-stack-protector \
+	-mbranch-protection=bti \
 	-U_FORTIFY_SOURCE \
 	-D_FORTIFY_SOURCE=0 \
 	-O2 \
