@@ -11,10 +11,10 @@ OpenKRW consists of four decoupled layers:
    - Dual-tier entitlement gating via `IOUserClient::copyClientEntitlement`:
      - `dev.owngoal.openkrw.allow`: full read/write, physical R/W, PAC signing, `KAlloc`/`KFree`, and 8-arg `KCall`.
      - `dev.owngoal.openkrw.read-only`: read-only introspection (`GetInfo`, `KRead`, `PhysRead`, `KVToPhys`, `WalkPT`, `Scan`, `WalkChain`, `PACOp` strip/verify, `ReadSysReg`).
-   - Zero-copy 256 KiB shared kernel/user **Arena** (`kOpenKRWMemoryArena = 0`) backed by `IOBufferMemoryDescriptor::inTaskWithOptions`.
+   - Zero-copy 256 KiB shared kernel/user **Arena** (`kOpenKRWMemoryArena = 0`) backed by `IOBufferMemoryDescriptor` (allocated via virtual `OSMetaClass::alloc` + `initWithPhysicalMask`).
    - Page-by-page IRQ-masked `AT S1E1R`/`AT S1E1W` preflight rejecting unmapped pages and Device memory unless `OPENKRW_FLAG_ALLOW_MMIO` is set.
    - FPAC-safe PAC oracle (strip + re-sign comparison; never executes `aut*` on untrusted pointers).
-   - Static link anchor (`gOpenKRWAnchor` in `__TEXT,__const`) for instant KASLR slide resolution in `MH_FILESET` kernelcaches, with automatic AT-guarded fallback scanning from `&copyin`.
+   - Static link anchor (`gOpenKRWAnchor` in `__TEXT,__const`) for instant KASLR slide resolution in `MH_FILESET` kernelcaches, with automatic AT-guarded fallback scanning from an imported kernel text symbol.
 
 2. **C11 Client Library (`userland/libopenkrw` -> `libopenkrw.a`)**
    - Clean C11 API (`include/openkrw/openkrw.h`) with automatic Arena mapping and inline/copyin-copyout fallback.
@@ -32,9 +32,9 @@ All selectors are invoked via `IOConnectCallMethod` on `OpenKRWUserClient`. Shar
 | Selector | Name | Privilege | Description |
 |---:|---|---|---|
 | `0` | `GetInfo` | Read-only | Returns `openkrw_info_t` (ABI version, page size, capabilities, slid kernel/KC/kext bases, slide, `TCR_EL1`, `TTBR1_EL1`, kernel UUID). |
-| `1` | `KRead` | Read-only | Page-by-page `AT S1E1R`-guarded kernel virtual memory read (Arena, inline struct, or `copyout`). |
+| `1` | `KRead` | Read-only | Page-by-page `AT S1E1R`-guarded kernel virtual memory read (Arena, inline struct, or task-mapped user buffer). |
 | `2` | `KWrite` | Full | Page-by-page `AT S1E1W`-guarded write with optional I-cache maintenance (`OPENKRW_FLAG_ICACHE_FLUSH`) or physical-mapping RO bypass (`OPENKRW_FLAG_FORCE_PHYS_RW`). |
-| `3` | `PhysRead` | Read-only | Physical / MMIO read via `IOMemoryDescriptor::withAddressRange` with exact `1/2/4/8`-byte width + `dsb sy` support. |
+| `3` | `PhysRead` | Read-only | Physical / MMIO read via `IOGeneralMemoryDescriptor::initWithOptions` with exact `1/2/4/8`-byte width + `dsb sy` support. |
 | `4` | `PhysWrite` | Full | Physical / MMIO write with exact `1/2/4/8`-byte width + `dsb sy` support. |
 | `5` | `KVToPhys` | Read-only | IRQ-masked `AT S1E1R` or `AT S1E1W` translation returning `(PA, PAR_EL1, fault)`. |
 | `6` | `WalkPT` | Read-only | Full L0–L3 ARMv8 page-table walk decoding `TCR_EL1` (`T1SZ`/`TG1`, `T0SZ`/`TG0`) and hierarchical `PXN`/`UXN`/`APTable`. |

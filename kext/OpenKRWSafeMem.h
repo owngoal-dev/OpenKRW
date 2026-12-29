@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <IOKit/IOReturn.h>
+#include <mach/mach_types.h>
 #include <openkrw/openkrw_abi.h>
 
 #ifdef __cplusplus
@@ -33,11 +34,14 @@ uint32_t detect_page_size(void);
 IOReturn phys_read_buf(uint64_t pa, void *dst, size_t len, uint32_t width, uint32_t flags, size_t *out_read);
 IOReturn phys_write_buf(uint64_t pa, const void *src, size_t len, uint32_t width, uint32_t flags, size_t *out_written);
 
+IOReturn copy_from_user(task_t user_task, uint64_t user_src, void *dst, size_t len);
+IOReturn copy_to_user(task_t user_task, const void *src, uint64_t user_dst, size_t len);
+
 IOReturn kread_to_buf(uint64_t kva, void *dst, size_t len, uint32_t flags, size_t *out_read);
-IOReturn kread_to_user(uint64_t kva, uint64_t user_dst, size_t len, uint32_t flags, size_t *out_read);
+IOReturn kread_to_user(task_t user_task, uint64_t kva, uint64_t user_dst, size_t len, uint32_t flags, size_t *out_read);
 
 IOReturn kwrite_from_buf(uint64_t kva, const void *src, size_t len, uint32_t flags, size_t *out_written);
-IOReturn kwrite_from_user(uint64_t kva, uint64_t user_src, size_t len, uint32_t flags, size_t *out_written);
+IOReturn kwrite_from_user(task_t user_task, uint64_t kva, uint64_t user_src, size_t len, uint32_t flags, size_t *out_written);
 
 IOReturn walk_pt(uint64_t va, openkrw_ptwalk_t *out_walk);
 

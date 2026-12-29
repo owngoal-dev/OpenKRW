@@ -4,11 +4,35 @@
 #include "OpenKRWCore.h"
 #include "OpenKRWSafeMem.h"
 
-#include <IOKit/IOLib.h>
 #include <libkern/c++/OSBoolean.h>
+
+extern "C" {
+extern task_t kernel_task;
+}
 
 #define super IOUserClient
 OSDefineMetaClassAndStructors(OpenKRWUserClient, IOUserClient)
+
+static OSObject *alloc_via_metaclass(const OSMetaClass *meta) {
+    return meta ? meta->alloc() : nullptr;
+}
+
+static IOBufferMemoryDescriptor *alloc_kernel_buffer(
+    IOOptionBits opts,
+    vm_size_t capacity,
+    vm_offset_t alignment)
+{
+    OSObject *obj = alloc_via_metaclass(&IOBufferMemoryDescriptor::gMetaClass);
+    if (!obj) {
+        return nullptr;
+    }
+    IOBufferMemoryDescriptor *buf = static_cast<IOBufferMemoryDescriptor *>(obj);
+    if (!buf->initWithPhysicalMask(kernel_task, opts, capacity, alignment, 0ULL)) {
+        buf->release();
+        return nullptr;
+    }
+    return buf;
+}
 
 void OpenKRWUserClient::lockState() {
     while (__atomic_test_and_set(&m_lock, __ATOMIC_ACQUIRE)) {
@@ -25,7 +49,9 @@ bool OpenKRWUserClient::checkEntitlementTrue(task_t task, const char *key) {
     if (!ent) {
         return false;
     }
-    OSBoolean *b = OSDynamicCast(OSBoolean, ent);
+    OSBoolean *b = (ent->getMetaClass() == &OSBoolean::gMetaClass)
+        ? static_cast<OSBoolean *>(ent)
+        : nullptr;
     bool allowed = (b != nullptr && b->isTrue());
     ent->release();
     return allowed;
@@ -72,7 +98,9 @@ bool OpenKRWUserClient::start(IOService *provider) {
     if (!super::start(provider)) {
         return false;
     }
-    m_provider = OSDynamicCast(OpenKRWService, provider);
+    m_provider = (provider && provider->getMetaClass() == &OpenKRWService::gMetaClass)
+        ? static_cast<OpenKRWService *>(provider)
+        : nullptr;
     if (!m_provider) {
         return false;
     }
@@ -121,9 +149,7 @@ void OpenKRWUserClient::cleanupSessionAllocs() {
 
 IOReturn OpenKRWUserClient::clientClose() {
     cleanupSessionAllocs();
-    if (!isInactive()) {
-        terminate();
-    }
+    terminate();
     return kIOReturnSuccess;
 }
 
@@ -156,8 +182,7 @@ IOReturn OpenKRWUserClient::ensureArena() {
     }
 
     const uint32_t page_sz = openkrw::detect_page_size();
-    IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::inTaskWithOptions(
-        kernel_task,
+    IOBufferMemoryDescriptor *buf = alloc_kernel_buffer(
         kIOMemoryKernelUserShared | kIODirectionInOut,
         OPENKRW_DEFAULT_ARENA_SIZE,
         page_sz);
@@ -320,7 +345,7 @@ IOReturn OpenKRWUserClient::doKRead(IOExternalMethodArguments *args) {
         kr = openkrw::kread_to_buf(kva, args->structureOutput, static_cast<size_t>(len), flags, &got);
         args->structureOutputSize = static_cast<uint32_t>(got);
     } else {
-        kr = openkrw::kread_to_user(kva, dst, static_cast<size_t>(len), flags, &got);
+        kr = openkrw::kread_to_user(m_task, kva, dst, static_cast<size_t>(len), flags, &got);
     }
 
     if (args->scalarOutput && args->scalarOutputCount >= 1U) {
@@ -355,7 +380,7 @@ IOReturn OpenKRWUserClient::doKWrite(IOExternalMethodArguments *args) {
     } else if (args->structureInput && args->structureInputSize >= len && len <= OPENKRW_MAX_INLINE_IO) {
         kr = openkrw::kwrite_from_buf(kva, args->structureInput, static_cast<size_t>(len), flags, &wrote);
     } else {
-        kr = openkrw::kwrite_from_user(kva, src, static_cast<size_t>(len), flags, &wrote);
+        kr = openkrw::kwrite_from_user(m_task, kva, src, static_cast<size_t>(len), flags, &wrote);
     }
 
     if (args->scalarOutput && args->scalarOutputCount >= 1U) {
@@ -400,7 +425,7 @@ IOReturn OpenKRWUserClient::doPhysRead(IOExternalMethodArguments *args) {
             size_t step_got = 0;
             kr = openkrw::phys_read_buf(pa + done, staging, chunk, width, flags, &step_got);
             if (step_got > 0) {
-                if (copyout(staging, static_cast<user_addr_t>(dst + done), step_got) != 0) {
+                if (openkrw::copy_to_user(m_task, staging, dst + done, step_got) != kIOReturnSuccess) {
                     kr = kIOReturnVMError;
                     break;
                 }
@@ -452,7 +477,7 @@ IOReturn OpenKRWUserClient::doPhysWrite(IOExternalMethodArguments *args) {
             if (width != 0U && chunk > width) {
                 chunk = (chunk / width) * width;
             }
-            if (copyin(static_cast<user_addr_t>(src + done), staging, chunk) != 0) {
+            if (openkrw::copy_from_user(m_task, src + done, staging, chunk) != kIOReturnSuccess) {
                 kr = kIOReturnVMError;
                 break;
             }
@@ -601,8 +626,7 @@ IOReturn OpenKRWUserClient::allocBuffer(uint64_t size, uint32_t flags, openkrw_a
         opts |= kIOMemoryPhysicallyContiguous;
     }
 
-    IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::inTaskWithOptions(
-        kernel_task,
+    IOBufferMemoryDescriptor *buf = alloc_kernel_buffer(
         opts,
         static_cast<vm_size_t>(size),
         page_sz);

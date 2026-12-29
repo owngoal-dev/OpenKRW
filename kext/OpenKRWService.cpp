@@ -2,7 +2,6 @@
 #include "OpenKRWService.h"
 #include "OpenKRWArch.h"
 #include "OpenKRWSafeMem.h"
-#include <IOKit/IOLib.h>
 
 #define super IOService
 OSDefineMetaClassAndStructors(OpenKRWService, IOService)
@@ -31,12 +30,10 @@ bool OpenKRWService::start(IOService *provider) {
         return false;
     }
     registerService();
-    IOLog("OpenKRW: service started\n");
     return true;
 }
 
 void OpenKRWService::stop(IOService *provider) {
-    IOLog("OpenKRW: service stopped\n");
     super::stop(provider);
 }
 

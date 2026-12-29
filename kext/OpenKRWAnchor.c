@@ -6,15 +6,31 @@
 #include "OpenKRWArch.h"
 #include "OpenKRWCore.h"
 
-/* Declared in <sys/systm.h> via com.apple.kpi.bsd. */
-extern int copyin(const user_addr_t uaddr, void *kaddr, size_t len);
+/* Already imported by C++ MetaClass structors in com.apple.kpi.libkern. */
+extern void openkrw_kernel_code_ref(void) __asm__("__ZN11OSMetaClassD2Ev");
+
+/*
+ * Local hidden bzero so compiler-synthesized aggregate zeroing never requires
+ * an external _bzero kernel import. Volatile writes prevent -O2 loop-idiom
+ * recognition from turning this body back into a recursive bzero/memset call.
+ */
+__attribute__((visibility("hidden")))
+void bzero(void *dst, size_t len);
+__attribute__((visibility("hidden")))
+void bzero(void *dst, size_t len) {
+    volatile uint8_t *p = (volatile uint8_t *)dst;
+    for (size_t i = 0; i < len; i++) {
+        p[i] = 0U;
+    }
+}
 
 /*
  * Embedded link anchor in __TEXT,__const.
  *
  * A kernelcache builder locates OPENKRW_ANCHOR_MAGIC and fills in unslid
  * addresses and the kernel LC_UUID. If left zeroed (unpatched load), runtime
- * resolution falls back to a bounded AT-guarded downward scan from &copyin.
+ * resolution falls back to a bounded AT-guarded downward scan from an
+ * imported kernel text symbol.
  */
 __attribute__((section("__TEXT,__const"), used))
 const struct openkrw_link_anchor gOpenKRWAnchor = {
@@ -130,11 +146,11 @@ void openkrw_resolve_bases(
     }
 
     /*
-     * Fallback: bounded AT-guarded downward scan from &copyin.
+     * Fallback: bounded AT-guarded downward scan from an imported kernel text symbol.
      * Scans up to 128 MiB in page_size steps looking for MH_EXECUTE / MH_FILESET.
      */
     uint64_t step = (page_size >= 0x1000U) ? (uint64_t)page_size : 0x4000ULL;
-    uint64_t cursor = openkrw_arch_xpaci((uint64_t)(uintptr_t)&copyin) & ~(step - 1ULL);
+    uint64_t cursor = openkrw_arch_xpaci((uint64_t)(uintptr_t)&openkrw_kernel_code_ref) & ~(step - 1ULL);
     uint64_t max_pages = (128ULL * 1024ULL * 1024ULL) / step;
     uint64_t found_exec = 0ULL;
     uint64_t found_fileset = 0ULL;

@@ -32,6 +32,8 @@ KEXT_COMMON_FLAGS := \
 	-fno-builtin \
 	-fno-common \
 	-fno-stack-protector \
+	-U_FORTIFY_SOURCE \
+	-D_FORTIFY_SOURCE=0 \
 	-O2 \
 	-Wall -Wextra -Werror \
 	-DKERNEL -DAPPLE -DNeXT \

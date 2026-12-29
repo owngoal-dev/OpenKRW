@@ -4,10 +4,113 @@
 #include "OpenKRWCore.h"
 
 #include <IOKit/IOMemoryDescriptor.h>
-#include <IOKit/IOLib.h>
-#include <sys/systm.h>
 
 namespace openkrw {
+
+static OSObject *alloc_via_metaclass(const OSMetaClass *meta) {
+    return meta ? meta->alloc() : nullptr;
+}
+
+static IOMemoryDescriptor *create_address_range_desc(
+    mach_vm_address_t addr,
+    mach_vm_size_t len,
+    IODirection dir,
+    task_t task)
+{
+    OSObject *obj = alloc_via_metaclass(&IOGeneralMemoryDescriptor::gMetaClass);
+    if (!obj) {
+        return nullptr;
+    }
+    IOGeneralMemoryDescriptor *desc = static_cast<IOGeneralMemoryDescriptor *>(obj);
+    IOAddressRange range = { addr, len };
+    IOOptionBits opts = static_cast<IOOptionBits>(dir) |
+        (task ? kIOMemoryTypeVirtual64 : kIOMemoryTypePhysical64);
+    if (!desc->initWithOptions(&range, 1U, 0U, task, opts, kIOMapperSystem)) {
+        desc->release();
+        return nullptr;
+    }
+    return desc;
+}
+
+IOReturn copy_from_user(task_t user_task, uint64_t user_src, void *dst, size_t len) {
+    if (len == 0) {
+        return kIOReturnSuccess;
+    }
+    if (!user_task || !dst || user_src + len < user_src) {
+        return kIOReturnBadArgument;
+    }
+    IOMemoryDescriptor *desc = create_address_range_desc(
+        static_cast<mach_vm_address_t>(user_src),
+        static_cast<mach_vm_size_t>(len),
+        kIODirectionOut,
+        user_task);
+    if (!desc) {
+        return kIOReturnNoMemory;
+    }
+    IOReturn kr = desc->prepare(kIODirectionOut);
+    if (kr != kIOReturnSuccess) {
+        desc->release();
+        return kIOReturnVMError;
+    }
+    IOMemoryMap *map = desc->map();
+    if (!map) {
+        desc->complete(kIODirectionOut);
+        desc->release();
+        return kIOReturnVMError;
+    }
+    const void *src = reinterpret_cast<const void *>(static_cast<uint64_t>(map->getVirtualAddress()));
+    if (!src) {
+        map->release();
+        desc->complete(kIODirectionOut);
+        desc->release();
+        return kIOReturnVMError;
+    }
+    copy_bytes(dst, src, len);
+    map->release();
+    desc->complete(kIODirectionOut);
+    desc->release();
+    return kIOReturnSuccess;
+}
+
+IOReturn copy_to_user(task_t user_task, const void *src, uint64_t user_dst, size_t len) {
+    if (len == 0) {
+        return kIOReturnSuccess;
+    }
+    if (!user_task || !src || user_dst + len < user_dst) {
+        return kIOReturnBadArgument;
+    }
+    IOMemoryDescriptor *desc = create_address_range_desc(
+        static_cast<mach_vm_address_t>(user_dst),
+        static_cast<mach_vm_size_t>(len),
+        kIODirectionIn,
+        user_task);
+    if (!desc) {
+        return kIOReturnNoMemory;
+    }
+    IOReturn kr = desc->prepare(kIODirectionIn);
+    if (kr != kIOReturnSuccess) {
+        desc->release();
+        return kIOReturnVMError;
+    }
+    IOMemoryMap *map = desc->map();
+    if (!map) {
+        desc->complete(kIODirectionIn);
+        desc->release();
+        return kIOReturnVMError;
+    }
+    void *dst = reinterpret_cast<void *>(static_cast<uint64_t>(map->getVirtualAddress()));
+    if (!dst) {
+        map->release();
+        desc->complete(kIODirectionIn);
+        desc->release();
+        return kIOReturnVMError;
+    }
+    copy_bytes(dst, src, len);
+    map->release();
+    desc->complete(kIODirectionIn);
+    desc->release();
+    return kIOReturnSuccess;
+}
 
 void copy_bytes(void *dst, const void *src, size_t len) {
     volatile uint8_t *d = static_cast<volatile uint8_t *>(dst);
@@ -73,7 +176,7 @@ IOReturn phys_read_buf(uint64_t pa, void *dst, size_t len, uint32_t width, uint3
             chunk = len - done;
         }
 
-        IOMemoryDescriptor *desc = IOMemoryDescriptor::withAddressRange(
+        IOMemoryDescriptor *desc = create_address_range_desc(
             static_cast<mach_vm_address_t>(page_pa),
             static_cast<mach_vm_size_t>(page_sz),
             kIODirectionIn,
@@ -177,7 +280,7 @@ IOReturn phys_write_buf(uint64_t pa, const void *src, size_t len, uint32_t width
             chunk = len - done;
         }
 
-        IOMemoryDescriptor *desc = IOMemoryDescriptor::withAddressRange(
+        IOMemoryDescriptor *desc = create_address_range_desc(
             static_cast<mach_vm_address_t>(page_pa),
             static_cast<mach_vm_size_t>(page_sz),
             kIODirectionOut,
@@ -320,14 +423,14 @@ IOReturn kread_to_buf(uint64_t kva, void *dst, size_t len, uint32_t flags, size_
     return kIOReturnSuccess;
 }
 
-IOReturn kread_to_user(uint64_t kva, uint64_t user_dst, size_t len, uint32_t flags, size_t *out_read) {
+IOReturn kread_to_user(task_t user_task, uint64_t kva, uint64_t user_dst, size_t len, uint32_t flags, size_t *out_read) {
     if (out_read) {
         *out_read = 0;
     }
     if (len == 0) {
         return kIOReturnSuccess;
     }
-    if (kva + len < kva || user_dst + len < user_dst) {
+    if (!user_task || kva + len < kva || user_dst + len < user_dst) {
         return kIOReturnBadArgument;
     }
 
@@ -341,7 +444,7 @@ IOReturn kread_to_user(uint64_t kva, uint64_t user_dst, size_t len, uint32_t fla
         size_t got = 0;
         IOReturn kr = kread_to_buf(kva + done, staging, chunk, flags, &got);
         if (got > 0) {
-            if (copyout(staging, static_cast<user_addr_t>(user_dst + done), got) != 0) {
+            if (copy_to_user(user_task, staging, user_dst + done, got) != kIOReturnSuccess) {
                 if (out_read) {
                     *out_read = done;
                 }
@@ -431,14 +534,14 @@ IOReturn kwrite_from_buf(uint64_t kva, const void *src, size_t len, uint32_t fla
     return kIOReturnSuccess;
 }
 
-IOReturn kwrite_from_user(uint64_t kva, uint64_t user_src, size_t len, uint32_t flags, size_t *out_written) {
+IOReturn kwrite_from_user(task_t user_task, uint64_t kva, uint64_t user_src, size_t len, uint32_t flags, size_t *out_written) {
     if (out_written) {
         *out_written = 0;
     }
     if (len == 0) {
         return kIOReturnSuccess;
     }
-    if (kva + len < kva || user_src + len < user_src) {
+    if (!user_task || kva + len < kva || user_src + len < user_src) {
         return kIOReturnBadArgument;
     }
 
@@ -449,7 +552,7 @@ IOReturn kwrite_from_user(uint64_t kva, uint64_t user_src, size_t len, uint32_t 
         if (chunk > sizeof(staging)) {
             chunk = sizeof(staging);
         }
-        if (copyin(static_cast<user_addr_t>(user_src + done), staging, chunk) != 0) {
+        if (copy_from_user(user_task, user_src + done, staging, chunk) != kIOReturnSuccess) {
             if (out_written) {
                 *out_written = done;
             }
