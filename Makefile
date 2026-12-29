@@ -11,6 +11,7 @@ CXX_MACOS    := $(shell xcrun --sdk macosx --find clang++)
 CC_IOS       := $(shell xcrun --sdk iphoneos --find clang)
 AR_IOS       := $(shell xcrun --sdk iphoneos --find ar)
 LIBTOOL_IOS  := $(shell xcrun --sdk iphoneos --find libtool)
+VTOOL        := $(shell xcrun --sdk macosx --find vtool)
 CODESIGN     := /usr/bin/codesign
 
 KERNEL_HEADERS := $(MACOSX_SDK)/System/Library/Frameworks/Kernel.framework/Headers
@@ -21,9 +22,12 @@ KEXT_OBJ_DIR := $(BUILD_DIR)/obj/kext
 KEXT_BIN     := $(KEXT_DIR)/Contents/MacOS/OpenKRW
 KEXT_PLIST   := $(KEXT_DIR)/Contents/Info.plist
 
+KEXT_TARGET  := arm64e-apple-ios15.0
+
 KEXT_COMMON_FLAGS := \
-	-arch arm64e \
+	-target $(KEXT_TARGET) \
 	-isysroot $(MACOSX_SDK) \
+	-Wno-incompatible-sysroot \
 	-mkernel \
 	-nostdinc \
 	-fno-builtin \
@@ -38,18 +42,17 @@ KEXT_COMMON_FLAGS := \
 
 KEXT_CFLAGS   := $(KEXT_COMMON_FLAGS) -std=c11
 KEXT_CXXFLAGS := $(KEXT_COMMON_FLAGS) -std=gnu++17 -fno-exceptions -fno-rtti -fapple-kext
-KEXT_ASFLAGS  := -arch arm64e -isysroot $(MACOSX_SDK) -mkernel -Iinclude -Ikext
+KEXT_ASFLAGS  := -target $(KEXT_TARGET) -isysroot $(MACOSX_SDK) -Wno-incompatible-sysroot -mkernel -Iinclude -Ikext
 KEXT_LDFLAGS  := \
-	-arch arm64e \
+	-target $(KEXT_TARGET) \
 	-isysroot $(MACOSX_SDK) \
+	-Wno-incompatible-sysroot \
 	-mkernel \
 	-nostdlib \
-	-Wl,-kext \
-	-L$(MACOSX_SDK)/usr/lib \
-	-lkmodc++ -lkmod -lcc_kext
+	-Wl,-kext
 
 KEXT_OBJS := \
-	$(KEXT_OBJ_DIR)/OpenKRWInfo.o \
+	$(KEXT_OBJ_DIR)/OpenKRWKmod.o \
 	$(KEXT_OBJ_DIR)/OpenKRWArch.o \
 	$(KEXT_OBJ_DIR)/OpenKRWAnchor.o \
 	$(KEXT_OBJ_DIR)/OpenKRWSafeMem.o \
@@ -93,8 +96,8 @@ $(KEXT_OBJ_DIR):
 $(KEXT_DIR)/Contents/MacOS:
 	@mkdir -p $@
 
-$(KEXT_OBJ_DIR)/OpenKRWInfo.o: kext/OpenKRWInfo.c | $(KEXT_OBJ_DIR)
-	$(CC_MACOS) $(KEXT_CFLAGS) -c $< -o $@
+$(KEXT_OBJ_DIR)/OpenKRWKmod.o: kext/OpenKRWKmod.cpp | $(KEXT_OBJ_DIR)
+	$(CXX_MACOS) $(KEXT_CXXFLAGS) -c $< -o $@
 
 $(KEXT_OBJ_DIR)/OpenKRWArch.o: kext/OpenKRWArch.S | $(KEXT_OBJ_DIR)
 	$(CC_MACOS) $(KEXT_ASFLAGS) -c $< -o $@
@@ -113,6 +116,7 @@ $(KEXT_OBJ_DIR)/OpenKRWUserClient.o: kext/OpenKRWUserClient.cpp kext/OpenKRWUser
 
 $(KEXT_BIN): $(KEXT_OBJS) | $(KEXT_DIR)/Contents/MacOS
 	$(CXX_MACOS) $(KEXT_LDFLAGS) $(KEXT_OBJS) -o $@
+	$(VTOOL) -set-build-version ios 15.0 15.0 -replace -output $@ $@
 
 $(KEXT_PLIST): kext/Info.plist | $(KEXT_DIR)/Contents/MacOS
 	cp $< $@
