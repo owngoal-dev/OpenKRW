@@ -11,7 +11,6 @@ CXX_MACOS    := $(shell xcrun --sdk macosx --find clang++)
 CC_IOS       := $(shell xcrun --sdk iphoneos --find clang)
 AR_IOS       := $(shell xcrun --sdk iphoneos --find ar)
 LIBTOOL_IOS  := $(shell xcrun --sdk iphoneos --find libtool)
-VTOOL        := $(shell xcrun --sdk macosx --find vtool)
 CODESIGN     := /usr/bin/codesign
 
 KERNEL_HEADERS := $(MACOSX_SDK)/System/Library/Frameworks/Kernel.framework/Headers
@@ -116,7 +115,6 @@ $(KEXT_OBJ_DIR)/OpenKRWUserClient.o: kext/OpenKRWUserClient.cpp kext/OpenKRWUser
 
 $(KEXT_BIN): $(KEXT_OBJS) | $(KEXT_DIR)/Contents/MacOS
 	$(CXX_MACOS) $(KEXT_LDFLAGS) $(KEXT_OBJS) -o $@
-	$(VTOOL) -set-build-version ios 15.0 15.0 -replace -output $@ $@
 
 $(KEXT_PLIST): kext/Info.plist | $(KEXT_DIR)/Contents/MacOS
 	cp $< $@
