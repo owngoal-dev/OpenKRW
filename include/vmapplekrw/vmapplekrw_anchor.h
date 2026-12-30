@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-#ifndef OPENKRW_ANCHOR_H
-#define OPENKRW_ANCHOR_H
+#ifndef VMAPPLEKRW_ANCHOR_H
+#define VMAPPLEKRW_ANCHOR_H
 
 #ifdef KERNEL
 #include <stdint.h>
@@ -12,19 +12,19 @@
 extern "C" {
 #endif
 
-#define OPENKRW_ANCHOR_MAGIC   0x57524B4E45504F4FULL
-#define OPENKRW_ANCHOR_VERSION 1U
+#define VMAPPLEKRW_ANCHOR_MAGIC   0x57524B4E45504F4FULL
+#define VMAPPLEKRW_ANCHOR_VERSION 1U
 
-#define OPENKRW_ANCHOR_FLAG_POPULATED (1U << 0)
-#define OPENKRW_ANCHOR_FLAG_HAS_UUID  (1U << 1)
+#define VMAPPLEKRW_ANCHOR_FLAG_POPULATED (1U << 0)
+#define VMAPPLEKRW_ANCHOR_FLAG_HAS_UUID  (1U << 1)
 
 /*
- * Static link anchor embedded in OpenKRW.kext (__TEXT,__const).
+ * Static link anchor embedded in libvmapplekrw.kext (__TEXT,__const).
  *
- * When a kernelcache builder links OpenKRW into an MH_FILESET kernelcache, it
- * locates OPENKRW_ANCHOR_MAGIC and fills in the unslid virtual addresses and
+ * When a kernelcache builder links VMAppleKRW into an MH_FILESET kernelcache, it
+ * locates VMAPPLEKRW_ANCHOR_MAGIC and fills in the unslid virtual addresses and
  * kernel UUID. At runtime the kext computes:
- *   slide       = xpacd(&gOpenKRWAnchor) - unslid_self_va
+ *   slide       = xpacd(&gVMAppleKRWAnchor) - unslid_self_va
  *   kernel_base = unslid_kernel_base + slide
  *   kc_base     = unslid_kc_base + slide
  *
@@ -40,7 +40,7 @@ extern "C" {
  *   0x20: unslid_kc_base     (8 bytes)
  *   0x28: kernel_uuid        (16 bytes)
  */
-typedef struct openkrw_link_anchor {
+typedef struct vmapplekrw_link_anchor {
     uint64_t magic;
     uint32_t version;
     uint32_t flags;
@@ -48,16 +48,16 @@ typedef struct openkrw_link_anchor {
     uint64_t unslid_kernel_base;
     uint64_t unslid_kc_base;
     uint8_t  kernel_uuid[16];
-} openkrw_link_anchor_t;
+} vmapplekrw_link_anchor_t;
 
 #ifdef __cplusplus
-static_assert(sizeof(openkrw_link_anchor_t) == 56, "openkrw_link_anchor_t must be 56 bytes");
+static_assert(sizeof(vmapplekrw_link_anchor_t) == 56, "vmapplekrw_link_anchor_t must be 56 bytes");
 #else
-_Static_assert(sizeof(openkrw_link_anchor_t) == 56, "openkrw_link_anchor_t must be 56 bytes");
+_Static_assert(sizeof(vmapplekrw_link_anchor_t) == 56, "vmapplekrw_link_anchor_t must be 56 bytes");
 #endif
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* OPENKRW_ANCHOR_H */
+#endif /* VMAPPLEKRW_ANCHOR_H */
