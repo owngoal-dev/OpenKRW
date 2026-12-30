@@ -8,7 +8,7 @@ extern kern_return_t _start(kmod_info_t *ki, void *data);
 extern kern_return_t _stop(kmod_info_t *ki, void *data);
 
 __attribute__((visibility("default"), aligned(8)))
-KMOD_EXPLICIT_DECL(dev.owngoal.openkrw, "1.0.0", _start, _stop)
+KMOD_EXPLICIT_DECL(dev.owngoal.libvmapplekrw, "2.0.0", _start, _stop)
 
 __attribute__((visibility("default")))
 kmod_start_func_t *_realmain = nullptr;
