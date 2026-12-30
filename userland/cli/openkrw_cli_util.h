@@ -4,6 +4,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <mach-o/loader.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -235,6 +236,29 @@ typedef struct openkrw_kext_entry {
     uint64_t slid_va;
     uint64_t size;
 } openkrw_kext_entry_t;
+
+/*
+ * What to add to an address in the load commands to get the one in memory. A running
+ * kernel may have rewritten its header with the addresses it was moved to, and its
+ * own __TEXT tells: there it is 0, in an untouched header it is the slide.
+ */
+static inline uint64_t openkrw_header_slide(const uint8_t *cmds, uint32_t ncmds, uint32_t size, uint64_t header_va, uint64_t slide) {
+    uint32_t off = 0;
+    for (uint32_t i = 0; i < ncmds && off + sizeof(struct load_command) <= size; i++) {
+        const struct load_command *lc = (const struct load_command *)(const void *)(cmds + off);
+        if (lc->cmdsize < sizeof(struct load_command) || lc->cmdsize > size - off) {
+            break;
+        }
+        if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64)) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
+            if (strncmp(seg->segname, "__TEXT", 16) == 0) {
+                return header_va - seg->vmaddr;
+            }
+        }
+        off += lc->cmdsize;
+    }
+    return slide;
+}
 
 /*
  * Parse __PRELINK_INFO XML plist buffer for kext entries.

@@ -139,6 +139,91 @@ static bool valid_mmio_width(uint32_t width) {
     return width == 0U || width == 1U || width == 2U || width == 4U || width == 8U;
 }
 
+static int translate_normal(void *ctx, uint64_t va, int write, uint64_t *out_pa) {
+    (void)ctx;
+    uint64_t par = write ? openkrw_arch_at_s1e1w(va) : openkrw_arch_at_s1e1r(va);
+    if (openkrw_par_is_fault(par) || openkrw_par_is_device(par)) {
+        return -1;
+    }
+    *out_pa = openkrw_par_to_pa(par, va);
+    return 0;
+}
+
+/* The kernel makes these mappings once, at boot, so they are looked for once. */
+static openkrw_aperture_t s_aperture;
+static volatile char s_aperture_lock;
+static uint32_t s_aperture_ready;
+
+static const openkrw_aperture_t *aperture(void) {
+    if (!__atomic_load_n(&s_aperture_ready, __ATOMIC_ACQUIRE)) {
+        while (__atomic_test_and_set(&s_aperture_lock, __ATOMIC_ACQUIRE)) {
+            openkrw_arch_yield();
+        }
+        if (!s_aperture_ready) {
+            uint64_t tcr = 0;
+            (void)openkrw_arch_read_sysreg(OPENKRW_SYSREG_TCR_EL1, &tcr);
+            uint64_t self = openkrw_arch_xpacd(reinterpret_cast<uint64_t>(&gOpenKRWAnchor));
+            openkrw_aperture_build(&s_aperture, tcr, self, translate_normal, nullptr);
+            __atomic_store_n(&s_aperture_ready, 1U, __ATOMIC_RELEASE);
+        }
+        __atomic_clear(&s_aperture_lock, __ATOMIC_RELEASE);
+    }
+    return &s_aperture;
+}
+
+static void read_mapped(uint64_t va, uint8_t *out, size_t len, uint32_t width) {
+    if (width == 1U) {
+        for (size_t i = 0; i < len; i++) {
+            out[i] = openkrw_arch_mmio_read8(reinterpret_cast<const volatile void *>(va + i));
+        }
+    } else if (width == 2U) {
+        for (size_t i = 0; i < len; i += 2) {
+            uint16_t v = openkrw_arch_mmio_read16(reinterpret_cast<const volatile void *>(va + i));
+            copy_bytes(out + i, &v, sizeof(v));
+        }
+    } else if (width == 4U) {
+        for (size_t i = 0; i < len; i += 4) {
+            uint32_t v = openkrw_arch_mmio_read32(reinterpret_cast<const volatile void *>(va + i));
+            copy_bytes(out + i, &v, sizeof(v));
+        }
+    } else if (width == 8U) {
+        for (size_t i = 0; i < len; i += 8) {
+            uint64_t v = openkrw_arch_mmio_read64(reinterpret_cast<const volatile void *>(va + i));
+            copy_bytes(out + i, &v, sizeof(v));
+        }
+    } else {
+        copy_bytes(out, reinterpret_cast<const void *>(va), len);
+    }
+}
+
+static void write_mapped(uint64_t va, const uint8_t *in, size_t len, uint32_t width) {
+    if (width == 1U) {
+        for (size_t i = 0; i < len; i++) {
+            openkrw_arch_mmio_write8(reinterpret_cast<volatile void *>(va + i), in[i]);
+        }
+    } else if (width == 2U) {
+        for (size_t i = 0; i < len; i += 2) {
+            uint16_t v = 0;
+            copy_bytes(&v, in + i, sizeof(v));
+            openkrw_arch_mmio_write16(reinterpret_cast<volatile void *>(va + i), v);
+        }
+    } else if (width == 4U) {
+        for (size_t i = 0; i < len; i += 4) {
+            uint32_t v = 0;
+            copy_bytes(&v, in + i, sizeof(v));
+            openkrw_arch_mmio_write32(reinterpret_cast<volatile void *>(va + i), v);
+        }
+    } else if (width == 8U) {
+        for (size_t i = 0; i < len; i += 8) {
+            uint64_t v = 0;
+            copy_bytes(&v, in + i, sizeof(v));
+            openkrw_arch_mmio_write64(reinterpret_cast<volatile void *>(va + i), v);
+        }
+    } else {
+        copy_bytes(reinterpret_cast<void *>(va), in, len);
+    }
+}
+
 IOReturn phys_read_buf(uint64_t pa, void *dst, size_t len, uint32_t width, uint32_t flags, size_t *out_read) {
     if (out_read) {
         *out_read = 0;
@@ -176,6 +261,22 @@ IOReturn phys_read_buf(uint64_t pa, void *dst, size_t len, uint32_t width, uint3
             chunk = len - done;
         }
 
+        uint64_t own_va = 0;
+        uint32_t run = 0;
+        openkrw_aperture_result_t own =
+            openkrw_aperture_find(aperture(), page_pa, 0, translate_normal, nullptr, &own_va, &run);
+        if (own == OPENKRW_APERTURE_FOUND) {
+            read_mapped(own_va + page_off, out_ptr + done, chunk, width);
+            done += chunk;
+            continue;
+        }
+        if (own == OPENKRW_APERTURE_DENIED) {
+            if (out_read) {
+                *out_read = done;
+            }
+            return kIOReturnNotReadable;
+        }
+
         IOMemoryDescriptor *desc = create_address_range_desc(
             static_cast<mach_vm_address_t>(page_pa),
             static_cast<mach_vm_size_t>(page_sz),
@@ -207,29 +308,7 @@ IOReturn phys_read_buf(uint64_t pa, void *dst, size_t len, uint32_t width, uint3
             return kIOReturnVMError;
         }
 
-        uint64_t va = static_cast<uint64_t>(map->getVirtualAddress()) + page_off;
-        if (width == 1U) {
-            for (size_t i = 0; i < chunk; i++) {
-                out_ptr[done + i] = openkrw_arch_mmio_read8(reinterpret_cast<const volatile void *>(va + i));
-            }
-        } else if (width == 2U) {
-            for (size_t i = 0; i < chunk; i += 2) {
-                uint16_t v = openkrw_arch_mmio_read16(reinterpret_cast<const volatile void *>(va + i));
-                copy_bytes(out_ptr + done + i, &v, sizeof(v));
-            }
-        } else if (width == 4U) {
-            for (size_t i = 0; i < chunk; i += 4) {
-                uint32_t v = openkrw_arch_mmio_read32(reinterpret_cast<const volatile void *>(va + i));
-                copy_bytes(out_ptr + done + i, &v, sizeof(v));
-            }
-        } else if (width == 8U) {
-            for (size_t i = 0; i < chunk; i += 8) {
-                uint64_t v = openkrw_arch_mmio_read64(reinterpret_cast<const volatile void *>(va + i));
-                copy_bytes(out_ptr + done + i, &v, sizeof(v));
-            }
-        } else {
-            copy_bytes(out_ptr + done, reinterpret_cast<const void *>(va), chunk);
-        }
+        read_mapped(static_cast<uint64_t>(map->getVirtualAddress()) + page_off, out_ptr + done, chunk, width);
 
         map->release();
         desc->complete(kIODirectionIn);
@@ -280,6 +359,23 @@ IOReturn phys_write_buf(uint64_t pa, const void *src, size_t len, uint32_t width
             chunk = len - done;
         }
 
+        uint64_t own_va = 0;
+        uint32_t run = 0;
+        openkrw_aperture_result_t own =
+            openkrw_aperture_find(aperture(), page_pa, 1, translate_normal, nullptr, &own_va, &run);
+        if (own == OPENKRW_APERTURE_FOUND) {
+            write_mapped(own_va + page_off, in_ptr + done, chunk, width);
+            done += chunk;
+            continue;
+        }
+        /* A second, writable mapping of a page of the PPL panics. Only the kernelcache may get one. */
+        if (own == OPENKRW_APERTURE_DENIED && run != 0U) {
+            if (out_written) {
+                *out_written = done;
+            }
+            return kIOReturnNotWritable;
+        }
+
         IOMemoryDescriptor *desc = create_address_range_desc(
             static_cast<mach_vm_address_t>(page_pa),
             static_cast<mach_vm_size_t>(page_sz),
@@ -311,32 +407,7 @@ IOReturn phys_write_buf(uint64_t pa, const void *src, size_t len, uint32_t width
             return kIOReturnVMError;
         }
 
-        uint64_t va = static_cast<uint64_t>(map->getVirtualAddress()) + page_off;
-        if (width == 1U) {
-            for (size_t i = 0; i < chunk; i++) {
-                openkrw_arch_mmio_write8(reinterpret_cast<volatile void *>(va + i), in_ptr[done + i]);
-            }
-        } else if (width == 2U) {
-            for (size_t i = 0; i < chunk; i += 2) {
-                uint16_t v = 0;
-                copy_bytes(&v, in_ptr + done + i, sizeof(v));
-                openkrw_arch_mmio_write16(reinterpret_cast<volatile void *>(va + i), v);
-            }
-        } else if (width == 4U) {
-            for (size_t i = 0; i < chunk; i += 4) {
-                uint32_t v = 0;
-                copy_bytes(&v, in_ptr + done + i, sizeof(v));
-                openkrw_arch_mmio_write32(reinterpret_cast<volatile void *>(va + i), v);
-            }
-        } else if (width == 8U) {
-            for (size_t i = 0; i < chunk; i += 8) {
-                uint64_t v = 0;
-                copy_bytes(&v, in_ptr + done + i, sizeof(v));
-                openkrw_arch_mmio_write64(reinterpret_cast<volatile void *>(va + i), v);
-            }
-        } else {
-            copy_bytes(reinterpret_cast<void *>(va), in_ptr + done, chunk);
-        }
+        write_mapped(static_cast<uint64_t>(map->getVirtualAddress()) + page_off, in_ptr + done, chunk, width);
 
         map->release();
         desc->complete(kIODirectionOut);

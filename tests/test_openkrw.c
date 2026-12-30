@@ -195,6 +195,78 @@ static void test_ptwalk_4k_4level_and_fault(void) {
     assert(w.valid == 0 && w.status == 5U);
 }
 
+/*
+ * A kernel's address space: the kernelcache, a short run that means nothing, and the
+ * mapping of all memory, in which a page table may only be read and one page is missing.
+ */
+#define MOCK_KC_VA 0xFFFFFFF028AD8000ULL
+#define MOCK_KC_PA 0x0000000804AD8000ULL
+#define MOCK_MAP_VA 0xFFFFFFF06BFD4000ULL
+#define MOCK_MAP_PA 0x0000000809800000ULL
+#define MOCK_MAP_LEN 0xEA000000ULL
+#define MOCK_TABLE_PA 0x000000082BA80000ULL
+#define MOCK_HOLE_PA 0x0000000840000000ULL
+
+static int mock_translate(void *ctx, uint64_t va, int write, uint64_t *out_pa) {
+    (*(unsigned *)ctx)++;
+    if (va - MOCK_KC_VA < 0x1000000ULL) {
+        *out_pa = va - MOCK_KC_VA + MOCK_KC_PA;
+        return write ? -1 : 0;
+    }
+    if (va - 0xFFFFFFE12A000000ULL < 0x4000ULL) {
+        *out_pa = va - 0xFFFFFFE12A000000ULL + 0x89F174000ULL;
+        return 0;
+    }
+    if (va - MOCK_MAP_VA < MOCK_MAP_LEN) {
+        uint64_t pa = va - MOCK_MAP_VA + MOCK_MAP_PA;
+        if ((pa & ~0x3FFFULL) == MOCK_HOLE_PA || (write && (pa & ~0x3FFFULL) == MOCK_TABLE_PA)) {
+            return -1;
+        }
+        *out_pa = pa;
+        return 0;
+    }
+    return -1;
+}
+
+static void test_aperture(void) {
+    unsigned calls = 0;
+    openkrw_aperture_t ap;
+    openkrw_aperture_build(&ap, (1ULL << 30) | (25ULL << 16), MOCK_KC_VA + 0x7B0660ULL, mock_translate, &calls);
+    assert(calls == 1U + 16384U);
+    assert(ap.count == 2U);
+    assert(ap.runs[0].offset == MOCK_KC_VA - MOCK_KC_PA);
+    assert(ap.runs[1].offset == MOCK_MAP_VA - MOCK_MAP_PA);
+
+    uint64_t va = 0;
+    uint32_t run = 99U;
+    assert(openkrw_aperture_find(&ap, MOCK_TABLE_PA + 24ULL, 0, mock_translate, &calls, &va, &run) == OPENKRW_APERTURE_FOUND);
+    assert(run == 1U && va == MOCK_TABLE_PA + 24ULL - MOCK_MAP_PA + MOCK_MAP_VA);
+    /* A page table may be read there but not written, and a missing page is no device. */
+    assert(openkrw_aperture_find(&ap, MOCK_TABLE_PA, 1, mock_translate, &calls, &va, &run) == OPENKRW_APERTURE_DENIED && run == 1U);
+    assert(openkrw_aperture_find(&ap, MOCK_HOLE_PA, 0, mock_translate, &calls, &va, &run) == OPENKRW_APERTURE_DENIED && run == 1U);
+    assert(openkrw_aperture_find(&ap, 0x850000000ULL, 1, mock_translate, &calls, &va, &run) == OPENKRW_APERTURE_FOUND);
+    /* The text of the kernel, which may be read, and a device. */
+    assert(openkrw_aperture_find(&ap, MOCK_KC_PA + 0x4000ULL, 0, mock_translate, &calls, &va, &run) == OPENKRW_APERTURE_FOUND && run == 0U);
+    assert(openkrw_aperture_find(&ap, MOCK_KC_PA + 0x4000ULL, 1, mock_translate, &calls, &va, &run) == OPENKRW_APERTURE_DENIED && run == 0U);
+    assert(openkrw_aperture_find(&ap, 0x23B100000ULL, 0, mock_translate, &calls, &va, &run) == OPENKRW_APERTURE_OUTSIDE);
+}
+
+static void test_header_slide(void) {
+    struct segment_command_64 seg[2];
+    memset(seg, 0, sizeof(seg));
+    seg[0].cmd = seg[1].cmd = LC_SEGMENT_64;
+    seg[0].cmdsize = seg[1].cmdsize = sizeof(seg[0]);
+    memcpy(seg[0].segname, "__PRELINK_TEXT", 14);
+    memcpy(seg[1].segname, "__TEXT", 6);
+    seg[1].vmaddr = 0xFFFFFFF007004000ULL;
+    const uint64_t slide = 0x21AD4000ULL, header = seg[1].vmaddr + slide;
+    /* As in the file, as a running kernel leaves it, and without a __TEXT. */
+    assert(openkrw_header_slide((const uint8_t *)seg, 2, sizeof(seg), header, slide) == slide);
+    seg[1].vmaddr = header;
+    assert(openkrw_header_slide((const uint8_t *)seg, 2, sizeof(seg), header, slide) == 0ULL);
+    assert(openkrw_header_slide((const uint8_t *)seg, 1, sizeof(seg[0]), header, slide) == slide);
+}
+
 static void test_masked_pattern_match(void) {
     const uint8_t hay[8] = { 0xDE, 0xAD, 0x12, 0x34, 0xBE, 0xEF, 0x00, 0xFF };
     const uint8_t pat[4] = { 0xDE, 0xAD, 0x00, 0x34 };
@@ -270,8 +342,10 @@ int main(void) {
     test_ptwalk_16k_3level();
     test_ptwalk_block_and_hierarchical_pxn();
     test_ptwalk_4k_4level_and_fault();
+    test_aperture();
+    test_header_slide();
     test_masked_pattern_match();
     test_cli_parsers_and_tables();
-    printf("OpenKRW C unit tests: ALL PASSED (7/7 suites)\n");
+    printf("OpenKRW C unit tests: ALL PASSED (9/9 suites)\n");
     return 0;
 }

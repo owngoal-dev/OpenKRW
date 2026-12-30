@@ -193,6 +193,143 @@ static inline int openkrw_ptwalk_core(
     return 0;
 }
 
+/*
+ * The kernel's own linear mappings of physical memory.
+ *
+ * A page that belongs to the PPL or to the SPTM, such as a page table, must not get
+ * a second mapping: the kernel panics. The kernel reads such pages through a mapping
+ * it made at boot. That mapping is found here with address translations alone, by
+ * sampling the kernel's half of the address space for long runs in which virtual and
+ * physical addresses advance together.
+ */
+#define OPENKRW_APERTURE_STEP (32ULL << 20)
+#define OPENKRW_APERTURE_RUNS 8U
+
+/* Returns 0 and the physical address if `va` is mapped as Normal memory. */
+typedef int (*openkrw_translate_t)(void *ctx, uint64_t va, int write, uint64_t *out_pa);
+
+typedef struct openkrw_aperture_run {
+    uint64_t offset;   /* virtual minus physical address */
+    uint64_t first_pa; /* first and last sample; equal for the kernelcache */
+    uint64_t last_pa;
+} openkrw_aperture_run_t;
+
+typedef struct openkrw_aperture {
+    openkrw_aperture_run_t runs[OPENKRW_APERTURE_RUNS]; /* [0] is the kernelcache */
+    uint32_t count;
+} openkrw_aperture_t;
+
+typedef enum openkrw_aperture_result {
+    OPENKRW_APERTURE_FOUND = 0,
+    OPENKRW_APERTURE_DENIED = 1, /* memory of the kernel without such access */
+    OPENKRW_APERTURE_OUTSIDE = 2 /* not in these mappings: a device, or memory of another */
+} openkrw_aperture_result_t;
+
+static inline void openkrw_aperture_keep(openkrw_aperture_t *ap, const openkrw_aperture_run_t *run) {
+    if (run->first_pa == run->last_pa) {
+        return;
+    }
+    if (ap->count < OPENKRW_APERTURE_RUNS) {
+        ap->runs[ap->count++] = *run;
+        return;
+    }
+    uint32_t shortest = 1U;
+    for (uint32_t i = 2U; i < ap->count; i++) {
+        if (ap->runs[i].last_pa - ap->runs[i].first_pa <
+            ap->runs[shortest].last_pa - ap->runs[shortest].first_pa) {
+            shortest = i;
+        }
+    }
+    if (run->last_pa - run->first_pa > ap->runs[shortest].last_pa - ap->runs[shortest].first_pa) {
+        ap->runs[shortest] = *run;
+    }
+}
+
+/* `kernel_va` is any address in the kernelcache. */
+static inline void openkrw_aperture_build(
+    openkrw_aperture_t *ap,
+    uint64_t tcr_el1,
+    uint64_t kernel_va,
+    openkrw_translate_t translate,
+    void *ctx)
+{
+    openkrw_core_memzero(ap, sizeof(*ap));
+    uint64_t pa = 0ULL;
+    if (translate(ctx, kernel_va, 0, &pa) != 0) {
+        return;
+    }
+    ap->runs[0].offset = kernel_va - pa;
+    ap->runs[0].first_pa = pa;
+    ap->runs[0].last_pa = pa;
+    ap->count = 1U;
+
+    uint32_t txsz = (uint32_t)((tcr_el1 >> 16) & 0x3FU);
+    if (txsz < 16U || txsz > 38U) {
+        return;
+    }
+    openkrw_aperture_run_t run;
+    int open = 0;
+    openkrw_core_memzero(&run, sizeof(run));
+    uint64_t steps = (1ULL << (64U - txsz)) / OPENKRW_APERTURE_STEP;
+    uint64_t va = ~0ULL << (64U - txsz);
+    for (uint64_t i = 0ULL; i < steps; i++, va += OPENKRW_APERTURE_STEP) {
+        int mapped = translate(ctx, va, 0, &pa) == 0;
+        if (mapped && open && va - pa == run.offset) {
+            run.last_pa = pa;
+            continue;
+        }
+        if (open) {
+            openkrw_aperture_keep(ap, &run);
+        }
+        open = mapped;
+        if (mapped) {
+            run.offset = va - pa;
+            run.first_pa = pa;
+            run.last_pa = pa;
+        }
+    }
+    if (open) {
+        openkrw_aperture_keep(ap, &run);
+    }
+}
+
+/*
+ * Where the kernel has `pa` mapped with this access. Each answer is checked with a
+ * translation, so a run that ends early gives no wrong address. `out_run` is the
+ * mapping that was found, 0 for the kernelcache.
+ */
+static inline openkrw_aperture_result_t openkrw_aperture_find(
+    const openkrw_aperture_t *ap,
+    uint64_t pa,
+    int write,
+    openkrw_translate_t translate,
+    void *ctx,
+    uint64_t *out_va,
+    uint32_t *out_run)
+{
+    openkrw_aperture_result_t result = OPENKRW_APERTURE_OUTSIDE;
+    for (uint32_t i = 0U; i < ap->count; i++) {
+        uint64_t va = pa + ap->runs[i].offset;
+        uint64_t got = 0ULL;
+        if (((va >> 55) & 1ULL) != 0ULL) {
+            if (translate(ctx, va, write, &got) == 0 && got == pa) {
+                *out_va = va;
+                *out_run = i;
+                return OPENKRW_APERTURE_FOUND;
+            }
+            if (write && translate(ctx, va, 0, &got) == 0 && got == pa) {
+                *out_run = i;
+                result = OPENKRW_APERTURE_DENIED;
+            }
+        }
+        if (result == OPENKRW_APERTURE_OUTSIDE && pa >= ap->runs[i].first_pa && pa < ap->runs[i].last_pa) {
+            *out_run = i;
+            result = OPENKRW_APERTURE_DENIED;
+        }
+    }
+    return result;
+}
+
 static inline int openkrw_match_masked_bytes(
     const uint8_t *haystack,
     const uint8_t *pattern,

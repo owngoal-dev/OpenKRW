@@ -34,10 +34,10 @@ All selectors are invoked via `IOConnectCallMethod` on `OpenKRWUserClient`. Shar
 | `0` | `GetInfo` | Read-only | Returns `openkrw_info_t` (ABI version, page size, capabilities, slid kernel/KC/kext bases, slide, `TCR_EL1`, `TTBR1_EL1`, kernel UUID). |
 | `1` | `KRead` | Read-only | Page-by-page `AT S1E1R`-guarded kernel virtual memory read (Arena, inline struct, or task-mapped user buffer). |
 | `2` | `KWrite` | Full | Page-by-page `AT S1E1W`-guarded write with optional I-cache maintenance (`OPENKRW_FLAG_ICACHE_FLUSH`) or physical-mapping RO bypass (`OPENKRW_FLAG_FORCE_PHYS_RW`). |
-| `3` | `PhysRead` | Read-only | Physical / MMIO read via `IOGeneralMemoryDescriptor::initWithOptions` with exact `1/2/4/8`-byte width + `dsb sy` support. |
-| `4` | `PhysWrite` | Full | Physical / MMIO write with exact `1/2/4/8`-byte width + `dsb sy` support. |
+| `3` | `PhysRead` | Read-only | Physical / MMIO read with exact `1/2/4/8`-byte width + `dsb sy` support. Memory of the kernel is read through the kernel's own linear mapping, everything else through `IOGeneralMemoryDescriptor::initWithOptions`. |
+| `4` | `PhysWrite` | Full | Physical / MMIO write with exact `1/2/4/8`-byte width + `dsb sy` support. A page that the kernel may only read, such as a page table of the PPL or SPTM, is refused. |
 | `5` | `KVToPhys` | Read-only | IRQ-masked `AT S1E1R` or `AT S1E1W` translation returning `(PA, PAR_EL1, fault)`. |
-| `6` | `WalkPT` | Read-only | Full L0–L3 ARMv8 page-table walk decoding `TCR_EL1` (`T1SZ`/`TG1`, `T0SZ`/`TG0`) and hierarchical `PXN`/`UXN`/`APTable`. |
+| `6` | `WalkPT` | Read-only | Full L0–L3 ARMv8 page-table walk decoding `TCR_EL1` (`T1SZ`/`TG1`, `T0SZ`/`TG0`) and hierarchical `PXN`/`UXN`/`APTable`. Page tables are read through the kernel's own mapping, since a second mapping of a page of the PPL or SPTM panics. |
 | `7` | `Scan` | Read-only | In-kernel hole-skipping pattern scanner (`BYTES` with mask, `U32`, `U64`, `PAC_PTR`) writing `openkrw_scan_hit_t[]` into Arena. |
 | `8` | `WalkChain` | Read-only | Bounded pointer-chain dereference (`OPENKRW_WALK_CHAIN`) and cycle-detecting linked-list walker (`OPENKRW_WALK_LIST`) with up to 8 field slices per node. |
 | `9` | `PACOp` | Strip/Verify: RO; Sign: Full | FPAC-safe `xpaci`/`xpacd`, `pacia`/`pacib`/`pacda`/`pacdb`, and strip+re-sign verification. |

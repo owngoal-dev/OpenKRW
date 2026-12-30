@@ -7,10 +7,14 @@
 #include <IOKit/IOReturn.h>
 #include <mach/mach_types.h>
 #include <openkrw/openkrw_abi.h>
+#include <openkrw/openkrw_anchor.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Lies in the kernelcache, as everything of this extension does. */
+extern const struct openkrw_link_anchor gOpenKRWAnchor;
 
 void openkrw_resolve_bases(
     uint32_t page_size,

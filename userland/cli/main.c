@@ -198,6 +198,7 @@ static int cmd_kexts(openkrw_client_t *c, int argc, char **argv) {
     }
 
     size_t count = 0;
+    uint64_t header_slide = openkrw_header_slide(cmds, mh.ncmds, mh.sizeofcmds, hdr_va, info.kernel_slide);
     uint64_t prelink_info_va = 0;
     uint64_t prelink_info_sz = 0;
     uint32_t off = 0;
@@ -219,15 +220,15 @@ static int cmd_kexts(openkrw_client_t *c, int argc, char **argv) {
                 }
                 memcpy(entries[count].bundle_id, name, len);
                 entries[count].bundle_id[len] = '\0';
-                entries[count].vmaddr = fe->vmaddr;
-                entries[count].slid_va = fe->vmaddr + info.kernel_slide;
+                entries[count].slid_va = fe->vmaddr + header_slide;
+                entries[count].vmaddr = entries[count].slid_va - info.kernel_slide;
                 entries[count].size = 0;
                 count++;
             }
         } else if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64)) {
             const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
             if (strncmp(seg->segname, "__PRELINK_INFO", 16) == 0 && seg->vmsize > 0) {
-                prelink_info_va = seg->vmaddr + info.kernel_slide;
+                prelink_info_va = seg->vmaddr + header_slide;
                 prelink_info_sz = seg->vmsize;
             }
         }
