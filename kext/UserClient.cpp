@@ -21,10 +21,10 @@ static bool is_entitled(task_t task) {
     return allowed;
 }
 
-static int translate_normal(void *, uint64_t va, uint64_t *out_pa) {
+static uint32_t translate_normal(void *ctx, uint64_t va, uint64_t *out_pa) {
     uint64_t par = vmapplekrw_arch_at_s1e1r(va);
     if (vmapplekrw_par_is_fault(par) || vmapplekrw_par_is_device(par)) {
-        return -1;
+        return vmapplekrw_par_hole_shift(par, *static_cast<const uint32_t *>(ctx));
     }
     *out_pa = vmapplekrw_par_to_pa(par, va);
     return 0;
@@ -53,8 +53,9 @@ static IOReturn get_info(IOExternalMethodArguments *args) {
     info->mair_el1 = vmapplekrw_arch_mair_el1();
     info->page_size = 1U << vmapplekrw_tcr_tg1_page_shift(info->tcr_el1);
     vmapplekrw_resolve_bases(info);
+    uint32_t page_bits = vmapplekrw_tcr_tg1_page_shift(info->tcr_el1);
     info->linear_count = vmapplekrw_linear_build(
-        info->linear, info->tcr_el1, info->kext_base, translate_normal, nullptr);
+        info->linear, info->tcr_el1, info->ttbr1_el1, info->kext_base, translate_normal, &page_bits);
     info->pac_key = static_cast<uint32_t>(args->scalarInput[0]);
     info->pac_context = args->scalarInput[1];
     info->kernel_base = sign(info->kernel_base, info->pac_key, info->pac_context);

@@ -217,57 +217,64 @@ static inline int vmapplekrw_ptwalk_core(
 /*
  * The kernel's linear mappings of physical memory: the kernelcache, which is always
  * the first, and those that the kernel made of all its memory at boot. They are found
- * with address translations alone, by sampling the kernel's half of the address space
- * for runs in which virtual and physical addresses advance together. Between two
- * samples nothing is checked.
+ * with address translations alone, page by page, in the kernel's half of the address
+ * space. With an SPTM there are several, and some are short. One mapping may have
+ * holes: pages that the kernel is not given.
  */
-#define VMAPPLEKRW_LINEAR_STEP (32ULL << 20)
 
-/* Returns 0 and the physical address if `va` is mapped as Normal memory. */
-typedef int (*vmapplekrw_translate_t)(void *ctx, uint64_t va, uint64_t *out_pa);
+/*
+ * Returns 0 and the physical address if `va` is mapped as Normal memory. Otherwise the
+ * size, as a power of two, of the aligned block around it in which nothing is.
+ */
+typedef uint32_t (*vmapplekrw_translate_t)(void *ctx, uint64_t va, uint64_t *out_pa);
 
-/* Moves `run` out to where its mapping ends, for at most `limit` bytes on each side. */
-static inline void vmapplekrw_linear_extend(
-    vmapplekrw_linear_t *run,
-    uint64_t page,
-    uint64_t limit,
-    vmapplekrw_translate_t translate,
-    void *ctx)
-{
-    uint64_t pa = 0ULL;
-    for (uint64_t n = 0ULL; n < limit; n += page) {
-        if (translate(ctx, run->va - page, &pa) != 0 || pa != run->pa - page) {
-            break;
-        }
-        run->va -= page;
-        run->pa -= page;
-        run->size += page;
+/* That size for the PAR_EL1 of a translation that failed. */
+static inline uint32_t vmapplekrw_par_hole_shift(uint64_t par, uint32_t page_bits) {
+    uint32_t status = (uint32_t)(par >> 1) & 0x3FU;
+    if (vmapplekrw_par_is_fault(par) && (par & (1ULL << 9)) == 0ULL && (status >> 2) == 1U) {
+        return page_bits + (3U - (status & 3U)) * (page_bits - 3U);
     }
-    for (uint64_t n = 0ULL; n < limit; n += page) {
-        if (translate(ctx, run->va + run->size, &pa) != 0 || pa != run->pa + run->size) {
-            break;
-        }
-        run->size += page;
-    }
+    return page_bits;
 }
 
-static inline void vmapplekrw_linear_keep(vmapplekrw_linear_t *runs, uint32_t *count, const vmapplekrw_linear_t *run) {
-    /* One sample means nothing, and the kernelcache is there already. */
-    if (run->size <= VMAPPLEKRW_LINEAR_STEP || run->va - run->pa == runs[0].va - runs[0].pa) {
+typedef struct {
+    uint64_t root_pa; /* the kernel's root table */
+    uint64_t near_va; /* from here on, mappings are the kernel's own and not a zone's */
+} vmapplekrw_linear_wish_t;
+
+static inline uint32_t vmapplekrw_linear_rank(const vmapplekrw_linear_t *run, const vmapplekrw_linear_wish_t *wish) {
+    return wish->root_pa - run->pa < run->size ? 2U : run->va >= wish->near_va ? 1U : 0U;
+}
+
+static inline void vmapplekrw_linear_keep(
+    vmapplekrw_linear_t *runs,
+    uint32_t *count,
+    const vmapplekrw_linear_t *run,
+    const vmapplekrw_linear_wish_t *wish)
+{
+    if (run->size == 0ULL || run->va - run->pa == runs[0].va - runs[0].pa) {
         return;
+    }
+    for (uint32_t i = 1U; i < *count; i++) {
+        if (run->va - run->pa == runs[i].va - runs[i].pa) {
+            runs[i].size = run->va + run->size - runs[i].va; /* behind a hole */
+            return;
+        }
     }
     if (*count < VMAPPLEKRW_LINEAR_RUNS) {
         runs[(*count)++] = *run;
         return;
     }
-    uint32_t shortest = 1U;
+    uint32_t least = 1U;
     for (uint32_t i = 2U; i < *count; i++) {
-        if (runs[i].size < runs[shortest].size) {
-            shortest = i;
+        uint32_t a = vmapplekrw_linear_rank(&runs[i], wish), b = vmapplekrw_linear_rank(&runs[least], wish);
+        if (a < b || (a == b && runs[i].size < runs[least].size)) {
+            least = i;
         }
     }
-    if (run->size > runs[shortest].size) {
-        runs[shortest] = *run;
+    uint32_t a = vmapplekrw_linear_rank(run, wish), b = vmapplekrw_linear_rank(&runs[least], wish);
+    if (a > b || (a == b && run->size > runs[least].size)) {
+        runs[least] = *run;
     }
 }
 
@@ -275,47 +282,56 @@ static inline void vmapplekrw_linear_keep(vmapplekrw_linear_t *runs, uint32_t *c
 static inline uint32_t vmapplekrw_linear_build(
     vmapplekrw_linear_t runs[VMAPPLEKRW_LINEAR_RUNS],
     uint64_t tcr_el1,
+    uint64_t ttbr1_el1,
     uint64_t kernel_va,
     vmapplekrw_translate_t translate,
     void *ctx)
 {
-    uint64_t page = 1ULL << vmapplekrw_tcr_tg1_page_shift(tcr_el1);
+    uint32_t page_bits = vmapplekrw_tcr_tg1_page_shift(tcr_el1);
+    uint64_t page = 1ULL << page_bits;
     uint64_t pa = 0ULL;
     uint32_t count = 1U;
     vmapplekrw_core_memzero(runs, sizeof(runs[0]) * VMAPPLEKRW_LINEAR_RUNS);
     kernel_va &= ~(page - 1ULL);
-    if (translate(ctx, kernel_va, &pa) != 0) {
+    if (translate(ctx, kernel_va, &pa) != 0U) {
         return 0U;
     }
     runs[0].va = kernel_va;
     runs[0].pa = pa;
     runs[0].size = page;
-    vmapplekrw_linear_extend(&runs[0], page, 1ULL << 30, translate, ctx);
+    while (translate(ctx, runs[0].va - page, &pa) == 0U && pa == runs[0].pa - page) {
+        runs[0].va -= page;
+        runs[0].pa -= page;
+        runs[0].size += page;
+    }
+    while (translate(ctx, runs[0].va + runs[0].size, &pa) == 0U && pa == runs[0].pa + runs[0].size) {
+        runs[0].size += page;
+    }
 
     uint32_t txsz = (uint32_t)((tcr_el1 >> 16) & 0x3FU);
     if (txsz < 16U || txsz > 38U) {
         return count;
     }
+    /* A root entry's worth of addresses, the one with the kernelcache in it, and all above. */
+    uint32_t root_shift = page_bits + 2U * (page_bits - 3U);
+    vmapplekrw_linear_wish_t wish = {ttbr1_el1 & 0x0000FFFFFFFFFFC0ULL, kernel_va & ~((1ULL << root_shift) - 1ULL)};
     vmapplekrw_linear_t run;
     vmapplekrw_core_memzero(&run, sizeof(run));
-    uint64_t steps = (1ULL << (64U - txsz)) / VMAPPLEKRW_LINEAR_STEP;
     uint64_t va = ~0ULL << (64U - txsz);
-    for (uint64_t i = 0ULL; i < steps; i++, va += VMAPPLEKRW_LINEAR_STEP) {
-        int mapped = translate(ctx, va, &pa) == 0;
-        if (mapped && run.size != 0ULL && va - pa == run.va - run.pa) {
-            run.size += VMAPPLEKRW_LINEAR_STEP;
-            continue;
+    while (va != 0ULL) { /* the last block ends where addresses do */
+        uint32_t hole = translate(ctx, va, &pa);
+        if (hole == 0U && run.size != 0ULL && va == run.va + run.size && pa == run.pa + run.size) {
+            run.size += page;
+        } else {
+            vmapplekrw_linear_keep(runs, &count, &run, &wish);
+            run.va = va;
+            run.pa = pa;
+            run.size = hole == 0U ? page : 0ULL;
         }
-        vmapplekrw_linear_keep(runs, &count, &run);
-        run.va = va;
-        run.pa = pa;
-        run.size = mapped ? VMAPPLEKRW_LINEAR_STEP : 0ULL;
+        uint32_t shift = hole > page_bits && hole < 64U ? hole : page_bits;
+        va = (va | ((1ULL << shift) - 1ULL)) + 1ULL;
     }
-    vmapplekrw_linear_keep(runs, &count, &run);
-    for (uint32_t i = 1U; i < count; i++) {
-        runs[i].size -= VMAPPLEKRW_LINEAR_STEP - page; /* to the end of the last sample's page */
-        vmapplekrw_linear_extend(&runs[i], page, VMAPPLEKRW_LINEAR_STEP, translate, ctx);
-    }
+    vmapplekrw_linear_keep(runs, &count, &run, &wish);
     return count;
 }
 

@@ -186,50 +186,69 @@ static void test_ptwalk_4k_4level_and_fault(void) {
 }
 
 /*
- * A kernel's address space: the kernelcache, a short run that means nothing, and the
- * mapping of all memory, which neither begins nor ends at a sample.
+ * A kernel's address space as an iPhone 13 mini with an SPTM has it: the kernelcache, a
+ * short mapping with the root table in it, a long one with a hole, and more of a zone's
+ * mappings, longer than the short one, than there are places.
  */
-#define MOCK_KC_VA 0xFFFFFFF028AD8000ULL
-#define MOCK_KC_PA 0x0000000804AD8000ULL
-#define MOCK_KC_LEN 0x5000000ULL
-#define MOCK_MAP_VA 0xFFFFFFF06BFD4000ULL
-#define MOCK_MAP_PA 0x0000000809AD8000ULL
-#define MOCK_MAP_LEN 0xEA000000ULL
+static const vmapplekrw_linear_t mock_runs[] = {
+    {0xFFFFFFF04BF3C000ULL, 0x000000080701C000ULL, 0x0000000000EDC000ULL},
+    {0xFFFFFFF04FFC4000ULL, 0x0000000807EF8000ULL, 0x000000000003C000ULL},
+    {0xFFFFFFF050000000ULL, 0x00000008085C8000ULL, 0x0000000040000000ULL},
+    {0xFFFFFFF090004000ULL, 0x00000008485CC000ULL, 0x00000000A91BC000ULL},
+};
+#define MOCK_ROOT_PA 0x0000000807F20000ULL
+#define MOCK_ZONES 12ULL
+#define MOCK_ZONE_SIZE 0x100000ULL
 
-static int mock_translate(void *ctx, uint64_t va, uint64_t *out_pa) {
+static uint32_t mock_translate(void *ctx, uint64_t va, uint64_t *out_pa) {
+    uint32_t hole = 36U; /* what a whole entry of the root covers */
     (*(unsigned *)ctx)++;
-    if (va - MOCK_KC_VA < MOCK_KC_LEN) {
-        *out_pa = va - MOCK_KC_VA + MOCK_KC_PA;
-        return 0;
+    for (uint64_t i = 0; i < sizeof(mock_runs) / sizeof(mock_runs[0]) + MOCK_ZONES; i++) {
+        uint64_t n = i - sizeof(mock_runs) / sizeof(mock_runs[0]);
+        vmapplekrw_linear_t zone = {0xFFFFFFE12A000000ULL + n * 0x4000000ULL, 0x8F0000000ULL - n * 0x2000000ULL, MOCK_ZONE_SIZE};
+        const vmapplekrw_linear_t *run = n < MOCK_ZONES ? &zone : &mock_runs[i];
+        if (va - run->va < run->size) {
+            *out_pa = va - run->va + run->pa;
+            return 0U;
+        }
+        for (uint32_t shift = 25U; shift <= 36U; shift += 11U) {
+            if (run->va >> shift <= va >> shift && va >> shift <= (run->va + run->size - 1ULL) >> shift && hole >= shift) {
+                hole = shift - 11U;
+            }
+        }
     }
-    if (va - 0xFFFFFFE12A000000ULL < 0x4000ULL) {
-        *out_pa = va - 0xFFFFFFE12A000000ULL + 0x89F174000ULL;
-        return 0;
-    }
-    if (va - MOCK_MAP_VA < MOCK_MAP_LEN) {
-        *out_pa = va - MOCK_MAP_VA + MOCK_MAP_PA;
-        return 0;
-    }
-    return -1;
+    return hole;
 }
 
 static void test_linear(void) {
     unsigned calls = 0;
     vmapplekrw_linear_t runs[VMAPPLEKRW_LINEAR_RUNS];
     uint64_t tcr = (1ULL << 30) | (25ULL << 16);
-    uint32_t count = vmapplekrw_linear_build(runs, tcr, MOCK_KC_VA + 0x7B0660ULL, mock_translate, &calls);
-    /* Both whole, and the kernelcache only once although two samples hit it. */
-    assert(count == 2U);
-    assert(runs[0].va == MOCK_KC_VA && runs[0].pa == MOCK_KC_PA && runs[0].size == MOCK_KC_LEN);
-    assert(runs[1].va == MOCK_MAP_VA && runs[1].pa == MOCK_MAP_PA && runs[1].size == MOCK_MAP_LEN);
-    assert(calls < 40000U);
+    uint64_t ttbr1 = MOCK_ROOT_PA | 1ULL; /* CnP is no part of the address */
+    uint32_t count = vmapplekrw_linear_build(runs, tcr, ttbr1, mock_runs[0].va + 0x7B0660ULL, mock_translate, &calls);
+    assert(count == VMAPPLEKRW_LINEAR_RUNS);
+    assert(memcmp(&runs[0], &mock_runs[0], sizeof(runs[0])) == 0);
+    /* Not a page is left out, the holes are not walked. */
+    assert(calls > 0x3A47U * 16U && calls < 400000U);
 
-    assert(vmapplekrw_phystokv(runs, count, MOCK_KC_PA + 0x4018ULL) == MOCK_KC_VA + 0x4018ULL);
-    assert(vmapplekrw_phystokv(runs, count, MOCK_MAP_PA) == MOCK_MAP_VA);
-    assert(vmapplekrw_phystokv(runs, count, MOCK_MAP_PA + MOCK_MAP_LEN - 8ULL) == MOCK_MAP_VA + MOCK_MAP_LEN - 8ULL);
-    assert(vmapplekrw_phystokv(runs, count, MOCK_MAP_PA + MOCK_MAP_LEN) == 0ULL);
+    uint64_t last = mock_runs[3].pa + mock_runs[3].size;
+    assert(vmapplekrw_phystokv(runs, count, mock_runs[0].pa + 0x4018ULL) == mock_runs[0].va + 0x4018ULL);
+    assert(vmapplekrw_phystokv(runs, count, MOCK_ROOT_PA + 0x38ULL) == mock_runs[1].va + 0x28038ULL);
+    assert(vmapplekrw_phystokv(runs, count, mock_runs[2].pa) == mock_runs[2].va);
+    assert(vmapplekrw_phystokv(runs, count, last - 8ULL) == mock_runs[3].va + mock_runs[3].size - 8ULL);
+    assert(vmapplekrw_phystokv(runs, count, last) == 0ULL);
     assert(vmapplekrw_phystokv(runs, count, 0x23B100000ULL) == 0ULL);
-    assert(vmapplekrw_linear_build(runs, tcr, 0xFFFFFFF000000000ULL, mock_translate, &calls) == 0U);
+    assert(vmapplekrw_linear_build(runs, tcr, ttbr1, 0xFFFFFFF000000000ULL, mock_translate, &calls) == 0U);
+}
+
+static void test_hole_shift(void) {
+    /* Translation faults of the three levels, a permission fault, and one of stage 2. */
+    assert(vmapplekrw_par_hole_shift(0x80BULL, 14U) == 36U);
+    assert(vmapplekrw_par_hole_shift(0x80DULL, 14U) == 25U);
+    assert(vmapplekrw_par_hole_shift(0x80FULL, 14U) == 14U);
+    assert(vmapplekrw_par_hole_shift(0x81FULL, 14U) == 14U);
+    assert(vmapplekrw_par_hole_shift(0xA0BULL, 14U) == 14U);
+    assert(vmapplekrw_par_hole_shift(0x80BULL, 12U) == 30U);
 }
 
 static void test_header_slide(void) {
@@ -321,6 +340,7 @@ int main(void) {
     test_ptwalk_block_and_hierarchical_pxn();
     test_ptwalk_4k_4level_and_fault();
     test_linear();
+    test_hole_shift();
     test_header_slide();
     test_kext_list();
     test_numbers();

@@ -107,6 +107,9 @@ static void vmapplekrw_anchor_parse_macho(
     }
 }
 
+/* The Mach-O header of this kext; the linker makes the name. */
+extern const struct mach_header_64 __dso_handle;
+
 void vmapplekrw_resolve_bases(vmapplekrw_info_t *info);
 void vmapplekrw_resolve_bases(vmapplekrw_info_t *info)
 {
@@ -114,7 +117,7 @@ void vmapplekrw_resolve_bases(vmapplekrw_info_t *info)
     info->kernel_base = 0ULL;
     info->kernel_slide = 0ULL;
     info->kc_base = 0ULL;
-    info->kext_base = self_va;
+    info->kext_base = vmapplekrw_arch_xpacd((uint64_t)(uintptr_t)&__dso_handle);
     for (size_t i = 0; i < 16; i++) {
         info->kernel_uuid[i] = 0U;
     }
