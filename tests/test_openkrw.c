@@ -245,9 +245,18 @@ static void test_aperture(void) {
     assert(openkrw_aperture_find(&ap, MOCK_TABLE_PA, 1, mock_translate, &calls, &va, &run) == OPENKRW_APERTURE_DENIED && run == 1U);
     assert(openkrw_aperture_find(&ap, MOCK_HOLE_PA, 0, mock_translate, &calls, &va, &run) == OPENKRW_APERTURE_DENIED && run == 1U);
     assert(openkrw_aperture_find(&ap, 0x850000000ULL, 1, mock_translate, &calls, &va, &run) == OPENKRW_APERTURE_FOUND);
+    /* What the root page table's entry looks like, and that of the kernel's text. */
+    openkrw_ptwalk_t w;
+    memset(&w, 0, sizeof(w));
+    w.valid = 1U;
+    w.pxn = 1U;
+    assert(!openkrw_may_map_again(&w));
+    w.pxn = 0U;
+    w.uxn = 1U;
+    assert(openkrw_may_map_again(&w));
     /* The text of the kernel, which may be read, and a device. */
     assert(openkrw_aperture_find(&ap, MOCK_KC_PA + 0x4000ULL, 0, mock_translate, &calls, &va, &run) == OPENKRW_APERTURE_FOUND && run == 0U);
-    assert(openkrw_aperture_find(&ap, MOCK_KC_PA + 0x4000ULL, 1, mock_translate, &calls, &va, &run) == OPENKRW_APERTURE_DENIED && run == 0U);
+    assert(openkrw_aperture_find(&ap, MOCK_KC_PA + 0x4000ULL, 1, mock_translate, &calls, &va, &run) == OPENKRW_APERTURE_DENIED && run == 0U && va == MOCK_KC_VA + 0x4000ULL);
     assert(openkrw_aperture_find(&ap, 0x23B100000ULL, 0, mock_translate, &calls, &va, &run) == OPENKRW_APERTURE_OUTSIDE);
 }
 

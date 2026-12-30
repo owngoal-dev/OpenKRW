@@ -296,7 +296,8 @@ static inline void openkrw_aperture_build(
 /*
  * Where the kernel has `pa` mapped with this access. Each answer is checked with a
  * translation, so a run that ends early gives no wrong address. `out_run` is the
- * mapping that was found, 0 for the kernelcache.
+ * mapping that was found, 0 for the kernelcache. `out_va` is set for a page that may
+ * be read but not written too.
  */
 static inline openkrw_aperture_result_t openkrw_aperture_find(
     const openkrw_aperture_t *ap,
@@ -318,6 +319,7 @@ static inline openkrw_aperture_result_t openkrw_aperture_find(
                 return OPENKRW_APERTURE_FOUND;
             }
             if (write && translate(ctx, va, 0, &got) == 0 && got == pa) {
+                *out_va = va;
                 *out_run = i;
                 result = OPENKRW_APERTURE_DENIED;
             }
@@ -328,6 +330,15 @@ static inline openkrw_aperture_result_t openkrw_aperture_find(
         }
     }
     return result;
+}
+
+/*
+ * Whether a page of the kernelcache, which the kernel may only read, may get a second
+ * mapping. The kernel marks each page of its own as never executable for a program; an
+ * entry without that mark is one of the PPL's, such as the root page table.
+ */
+static inline int openkrw_may_map_again(const openkrw_ptwalk_t *w) {
+    return w->valid != 0U && w->uxn != 0U;
 }
 
 static inline int openkrw_match_masked_bytes(

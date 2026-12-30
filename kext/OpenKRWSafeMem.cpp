@@ -368,8 +368,10 @@ IOReturn phys_write_buf(uint64_t pa, const void *src, size_t len, uint32_t width
             done += chunk;
             continue;
         }
-        /* A second, writable mapping of a page of the PPL panics. Only the kernelcache may get one. */
-        if (own == OPENKRW_APERTURE_DENIED && run != 0U) {
+        /* A second mapping of a page of the PPL panics. Only the kernel's own image may get one. */
+        openkrw_ptwalk_t walk;
+        if (own == OPENKRW_APERTURE_DENIED &&
+            (run != 0U || own_va == 0U || walk_pt(own_va, &walk) != kIOReturnSuccess || !openkrw_may_map_again(&walk))) {
             if (out_written) {
                 *out_written = done;
             }
